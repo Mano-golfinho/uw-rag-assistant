@@ -5,7 +5,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from tests.evaluation import ragas_support
 
@@ -16,7 +16,7 @@ class RagasSupportTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "Build it first"):
                 ragas_support.create_catalog_retriever(Path(directory) / "missing")
 
-    def test_evaluate_data_passes_contexts_and_metrics_to_ragas(self):
+    def test_evaluate_data_scores_twice_without_vertex_ai(self):
         data = {"user_input": ["question"], "reference": ["answer"],
                 "retrieved_contexts": [["course"]]}
         dataset = object()
@@ -34,17 +34,20 @@ class RagasSupportTests(unittest.TestCase):
         metrics = types.ModuleType("ragas.metrics")
         metrics.LLMContextPrecisionWithReference = Mock(return_value=precision)
         metrics.LLMContextRecall = Mock(return_value=recall)
+        chat_models = types.ModuleType("langchain_community.chat_models")
+        chat_models.__path__ = []
 
         with patch.dict(sys.modules, {"datasets": datasets, "langchain_openai": openai,
-                                      "ragas": ragas, "ragas.metrics": metrics}), \
-             patch.object(ragas_support.importlib.util, "find_spec", return_value=object()):
+                                      "ragas": ragas, "ragas.metrics": metrics,
+                                      chat_models.__name__: chat_models}):
+            sys.modules.pop(f"{chat_models.__name__}.vertexai", None)
+            self.assertIs(ragas_support.evaluate_data(data), result)
             self.assertIs(ragas_support.evaluate_data(data), result)
 
-        datasets.Dataset.from_dict.assert_called_once_with(data)
-        openai.ChatOpenAI.assert_called_once_with(model="gpt-4o-mini", temperature=0)
-        ragas.evaluate.assert_called_once_with(
-            dataset=dataset, metrics=[precision, recall], llm=llm, raise_exceptions=True
-        )
+        self.assertEqual(datasets.Dataset.from_dict.call_args_list, [call(data)] * 2)
+        self.assertEqual(openai.ChatOpenAI.call_args_list, [call(model="gpt-4o-mini", temperature=0)] * 2)
+        expected = call(dataset=dataset, metrics=[precision, recall], llm=llm, raise_exceptions=True)
+        self.assertEqual(ragas.evaluate.call_args_list, [expected] * 2)
 
 
 if __name__ == "__main__":

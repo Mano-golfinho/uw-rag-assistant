@@ -1,20 +1,61 @@
-"""Run the v2 catalog benchmark against the actual application retriever."""
+"""Run the catalog benchmark against the actual application retriever."""
 
 import argparse
 from datetime import datetime, timezone
 import hashlib
+from importlib import metadata
 import json
 import math
 from pathlib import Path
+import platform
 
 from tests.evaluation.benchmark_constraints import evaluate_constraint_case
 from tests.evaluation.ragas_support import (
-    DEFAULT_INDEX, PROJECT_ROOT, create_catalog_retriever, evaluate_data,
+    DEFAULT_INDEX, PROJECT_ROOT, EMBEDDING_MODEL, PLANNER_MODEL, RAGAS_MODEL, RERANKER_MODEL,
+    create_catalog_retriever, evaluate_data,
 )
 
 
-DEFAULT_BENCHMARK = PROJECT_ROOT / "tests/fixtures/benchmark_v2.json"
+DEFAULT_BENCHMARK = PROJECT_ROOT / "tests/fixtures/benchmark.json"
 DEFAULT_RESULTS_DIR = PROJECT_ROOT / "tests/results"
+FACTUAL_QUERY_TYPES = ("course_code", "natural_language")
+RAGAS_METRICS = ("llm_context_precision_with_reference", "context_recall")
+
+
+def factual_query_type(case):
+    # Older benchmark fixtures predate this field and contain course-code queries.
+    return case.get("query_type", "course_code")
+
+
+def runtime_versions():
+    """Record installed versions without importing optional packages."""
+    packages = ("ragas", "datasets", "openai", "langchain", "langchain-core",
+                "langchain-openai", "langchain-chroma", "langchain-community", "chromadb",
+                "sentence-transformers", "rank-bm25")
+    versions = {}
+    for package in packages:
+        try:
+            versions[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            versions[package] = None
+    return {"python": platform.python_version(), "packages": versions}
+
+
+def summarize_factual(cases, rows):
+    """Keep retrieval failures in denominators, but out of conditional score means."""
+    evaluated = [row for row in rows if "error_type" not in row]
+    return {
+        "cases": len(cases),
+        "evaluated": len(evaluated),
+        "retrieval_failures": len(rows) - len(evaluated),
+        "retrieval_failure_rate": ((len(rows) - len(evaluated)) / len(cases) if cases else None),
+        "target_hits": sum(row["target_hit"] for row in evaluated),
+        "ragas": {
+            metric: (sum(row["ragas"][metric] for row in evaluated) / len(evaluated)
+                     if evaluated else None)
+            for metric in RAGAS_METRICS
+        },
+    }
 
 
 def load_cases(path):
@@ -29,6 +70,9 @@ def load_cases(path):
         raise ValueError("Unknown benchmark category")
     if {case["category"] for case in cases} != {"factual", "constraints", "discovery"}:
         raise ValueError("Benchmark needs factual, discovery, and constraint cases")
+    if any(factual_query_type(case) not in FACTUAL_QUERY_TYPES for case in cases
+           if case["category"] == "factual"):
+        raise ValueError("Unknown factual query type")
     return benchmark
 
 
@@ -62,7 +106,7 @@ def main():
     args = parser.parse_args()
     if args.output is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        args.output = DEFAULT_RESULTS_DIR / f"benchmark_v2_{stamp}.json"
+        args.output = DEFAULT_RESULTS_DIR / f"benchmark_{stamp}.json"
     if args.output.exists() and not args.overwrite:
         parser.error(f"output already exists: {args.output}; pass --overwrite to replace it")
     checkpoint = args.output.with_name(args.output.name + ".partial.json")
@@ -109,6 +153,9 @@ def main():
             # Keep the exception class and known validation messages only.
             row = {"id": case["id"], "category": case["category"],
                    "query": case["query"], "error_type": type(exc).__name__}
+            if case["category"] == "factual":
+                row.update({"query_type": factual_query_type(case),
+                            "expected_course_id": case["course_id"]})
             if str(exc) in ("contain requires a text field", "Unsupported filter field",
                             "Unsupported comparator", "Unsupported logical operator"):
                 row["error_message"] = str(exc)
@@ -119,7 +166,8 @@ def main():
         ids = [doc.metadata.get("course") for doc in docs]
         row = {"id": case["id"], "category": case["category"], "query": case["query"], "returned_ids": ids}
         if case["category"] == "factual":
-            row.update({"expected_course_id": case["course_id"], "target_hit": case["course_id"] in ids})
+            row.update({"query_type": factual_query_type(case), "expected_course_id": case["course_id"],
+                        "target_hit": case["course_id"] in ids})
             factual_rows.append(row)
             ragas_data["user_input"].append(case["query"])
             ragas_data["reference"].append(case["reference"])
@@ -133,11 +181,10 @@ def main():
         save_checkpoint()
 
     print(f"Scoring {len(factual_rows)} successful course-specific cases with RAGAS.", flush=True)
-    metrics = ("llm_context_precision_with_reference", "context_recall")
     frame = evaluate_data(ragas_data).to_pandas() if factual_rows else None
     for index, row in enumerate(factual_rows):
         row["ragas"] = {}
-        for metric in metrics:
+        for metric in RAGAS_METRICS:
             value = float(frame.iloc[index][metric])
             if not math.isfinite(value):
                 raise ValueError(f"Non-finite RAGAS score for {row['id']}: {metric}")
@@ -148,11 +195,22 @@ def main():
     negative = [row for row in constraint_rows if row["empty_expected"]]
     returned = sum(row["returned_count"] for row in constraint_rows)
     violations = sum(row["violation_count"] for row in constraint_rows)
+    factual_by_query_type = {
+        query_type: summarize_factual(
+            [case for case in factual if factual_query_type(case) == query_type],
+            [row for row in rows if row["category"] == "factual" and row["query_type"] == query_type],
+        )
+        for query_type in FACTUAL_QUERY_TYPES
+    }
     summary = {
         "factual_cases": len(factual),
         "factual_evaluated": len(factual_rows),
+        "factual_retrieval_failures": len(factual) - len(factual_rows),
+        "factual_retrieval_failure_rate": ((len(factual) - len(factual_rows)) / len(factual)
+                                           if factual else None),
         "factual_target_hits": sum(row["target_hit"] for row in factual_rows),
-        "ragas": {metric: (sum(row["ragas"][metric] for row in factual_rows) / len(factual_rows) if factual_rows else None) for metric in metrics},
+        "ragas": {metric: (sum(row["ragas"][metric] for row in factual_rows) / len(factual_rows) if factual_rows else None) for metric in RAGAS_METRICS},
+        "factual_by_query_type": factual_by_query_type,
         "discovery_cases": len(discovery),
         "discovery_evaluated": sum(row["category"] == "discovery" and "error_type" not in row for row in rows),
         "discovery_known_hits": sum(row["known_hit"] for row in rows if row["category"] == "discovery" and "error_type" not in row),
@@ -174,7 +232,11 @@ def main():
         "index": str(args.index),
         "index_snapshot_sha256": fingerprint,
         "index_course_count": len(documents),
-        "models": {"planner_and_ragas": "gpt-4o-mini", "embeddings": "text-embedding-3-small", "reranker": "cross-encoder/ms-marco-MiniLM-L-6-v2"},
+        "models": {"planner_and_ragas": PLANNER_MODEL if PLANNER_MODEL == RAGAS_MODEL else None,
+                   "planner": PLANNER_MODEL, "ragas": RAGAS_MODEL,
+                   "embeddings": EMBEDDING_MODEL, "reranker": RERANKER_MODEL,
+                   "planner_temperature": 0, "ragas_temperature": 0},
+        "runtime": runtime_versions(),
         "summary": summary,
         "cases": rows,
     }

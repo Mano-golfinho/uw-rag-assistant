@@ -157,14 +157,14 @@ external APIs, download models, or launch a browser. To run the opt-in catalog
 benchmark against a built index and configured OpenAI API key:
 
 ```bash
-python -m tests.evaluation.eval_benchmark_v2
+python -m tests.evaluation.eval_benchmark
 ```
 
-The benchmark makes paid API calls and may download cross-encoder weights. It
-reports factual retrieval, discovery, and multi-answer constraint cases
-separately; its synthetic questions and metadata-based labels have important
-limitations. See [tests/README.md](tests/README.md) for the test layout,
-benchmark interpretation, prerequisites, and output options.
+The 200-case benchmark makes paid API calls and may download cross-encoder
+weights. It reports factual retrieval, discovery, and multi-answer constraint
+cases separately. The test guide documents the prerequisites, output options,
+and limitations of the synthetic questions and metadata-based labels.
+[Test guide](tests/README.md)
 
 ## Project Structure
 

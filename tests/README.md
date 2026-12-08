@@ -57,28 +57,38 @@ It requires:
 Run the current benchmark:
 
 ```bash
-venv/bin/python -m tests.evaluation.eval_benchmark_v2
+venv/bin/python -m tests.evaluation.eval_benchmark
 ```
 
-This reads `fixtures/benchmark_v2.json` and writes per-case results, summary,
-model configuration, and fixture and index fingerprints to a timestamped file in
-`tests/results/`. Use `--help` to see `--dataset`, `--index`, `--output`, and
-`--overwrite`. Existing output is not overwritten unless `--overwrite` is
-provided. Reference descriptions are checked against the index before evaluation.
+By default, the runner reads `tests/fixtures/benchmark.json` and writes a
+final report to `tests/results/benchmark_<UTC timestamp>.json`. The report
+includes per-case results, summary scores, model configuration, runtime package
+versions, and fixture and index fingerprints. The runner checks the reference
+descriptions against the index before evaluation. Use `--help` for `--dataset`,
+`--index`, `--output`, and `--overwrite`. Replacing an existing report or
+checkpoint requires `--overwrite`. Compare scores using matching fixture and
+index hashes, model configuration, and dependency versions.
 
-The results directory also preserves two historical runs: `benchmark_v2.json`
-used 42 cases, and `benchmark_v2_20261105T064956766260Z.json` used 90 cases.
-The latter's `.partial.json` checkpoint contains the retrieved contexts supplied
-to RAGAS, which are not included in the final result. Checkpoints are written
-during retrieval so that a later failure does not discard completed work.
+The runner appends `.partial.json` to the output filename to name the checkpoint.
+It updates the checkpoint after each retrieval attempt, preserving per-case
+results and the contexts supplied to RAGAS even if scoring fails later.
 
-The benchmark has three categories:
+The saved 200-case run matches the current fixture's SHA-256.
+[Final report](results/benchmark_20261110T034524898819Z.json) ·
+[Retrieval checkpoint](results/benchmark_20261110T034524898819Z.json.partial.json)
 
-- **Factual:** 100 questions name a course. RAGAS context precision and recall
-  evaluate retrieved contexts against that course's catalog description;
-  target-course hit indicates whether the course appears among the results.
-  Cases whose retrieval fails are reported separately and excluded from the
-  RAGAS averages, so the number scored can be less than 100.
+The benchmark contains 200 questions across three categories.
+
+- **Factual:** 100 questions name a course and 40 describe it in natural language
+  without a course code. RAGAS context precision and context recall evaluate
+  retrieved contexts against the target course's complete catalog description.
+  A target-course hit means the course appears among the results.
+  The report separates the two query types and includes their case counts,
+  successful retrievals, failures, target hits, and RAGAS averages. Retrieval
+  failures count toward group totals. RAGAS averages use only factual cases with
+  successful retrievals.
+  The groups appear under `summary.factual_by_query_type.course_code` and
+  `summary.factual_by_query_type.natural_language` in the result JSON.
 - **Discovery:** 30 topic questions each have an incomplete list of known
   relevant courses. A known-course hit is useful evidence, but a miss does not
   mean all returned courses are irrelevant.
@@ -88,18 +98,17 @@ The benchmark has three categories:
   Unknown returned metadata is included in violations and counted separately.
 
 These are synthetic cases, not a representative or independently reviewed set
-of student questions. The factual cases explicitly include course codes; the
-discovery labels are incomplete. A zero-match constraint result means there is
+of student questions. The natural-language queries were written with the target
+descriptions available, and another course may also be relevant; target hit and
+reference-based RAGAS scores are not exhaustive relevance judgments. The full
+reference description measures coverage of that description, including details
+not necessarily requested by the question. Discovery labels are incomplete. A
+zero-match constraint result means there is
 no *known* match in the index, not necessarily none in the real catalog. Source
 metadata may itself be incorrect or missing; for example, ingestion can confuse
 unknown and absent prerequisites. The scorer uses exact department metadata and
 does not resolve cross-listed courses. Constraint scores do not measure topical
 relevance or final agent answer quality.
-
-The 160-question dataset extends the earlier 90-question fixture (which itself
-extended a 42-question fixture). Historical results apply to the fixture hash
-recorded in each results file, not the expanded dataset; compare scores only
-when they use the same questions.
 
 ## Browser microbenchmark
 

@@ -32,7 +32,13 @@ build-backend = "setuptools.build_meta"
 [project.optional-dependencies]
 test = [
     "pytest>=7.0.0",
-    "ragas"
+    # Pin the evaluator and its main adapters to the tested versions.
+    "ragas==0.4.3",
+    "datasets==5.1.0",
+    "langchain-openai==1.4.1",
+    "langchain-community==0.4.2",
+    "langchain-core==1.5.2",
+    "openai==2.50.0"
 ]
 
 [tool.setuptools.packages.find]
